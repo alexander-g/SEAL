@@ -119,7 +119,6 @@ export class MainContent extends preact.Component<MainContentProps> {
                     {
                         key: 'heatmap',
                         element: <MSEED_Heatmap
-                            $mseed_meta             = {this.$mseed_meta}
                             $mseeds                 = {this.props.$mseeds}
                             $inference              = {this.props.$inference}
                             $events                 = {this.props.$events}

@@ -1,4 +1,4 @@
-import { preact, Signal, JSX } from '../dep.ts'
+import { preact, Signal, signals, JSX } from '../dep.ts'
 import { strftime_ISO8601_datetime } from '../lib/util.ts'
 import { HoverActionContainer } from "./hover-action-container.tsx"
 
@@ -234,6 +234,8 @@ export class SettingsOverlay extends preact.Component<SettingsOverlayProps> {
         this.props.settings_entries.map( () => preact.createRef() )
 
     private on_apply = (): void => {
+        signals.batch( () => {
+            
         for(const [entry_index, entry] of this.props.settings_entries.entries()) {
             const next_value: SettingsValue|undefined = 
                 this.entries_refs[entry_index]?.current?.draft_value
@@ -253,6 +255,9 @@ export class SettingsOverlay extends preact.Component<SettingsOverlayProps> {
             
         }
         this.props.on_close(true)
+
+
+        } )
     }
 }
 
