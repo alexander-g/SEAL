@@ -641,7 +641,7 @@ function compute_window_sum(window: Float32Array|null): number {
 }
 
 
-export function median(x: Float32Array): number {
+export function median(x: number[]|Float32Array): number {
     if (x.length === 0)
         return NaN;
   
@@ -651,8 +651,46 @@ export function median(x: Float32Array): number {
     return a.length % 2? a[mid]! : (a[mid - 1]! + a[mid]!) / 2;
 }
 
+
+type MinMax = {min:number, max:number}
+
+export function percentile_of_window_min_max(
+    x:          number[], 
+    windowsize: number,
+    percent:    number,
+): MinMax|Error {
+    if(x.length == 0)
+        return new Error('Empty input')
+
+    const per_window_max:number[] = []
+    const per_window_min:number[] = []
+    for(let i:number = 0; i < x.length; i += windowsize) {
+        let max_value:number = -Infinity
+        let min_value:number = Infinity
+
+
+        for(let j:number = 0; j < windowsize; j++) {
+            const value:number|undefined = x[i+j]
+            if(value === undefined)
+                break
+            
+            max_value = Math.max(max_value, value)
+            min_value = Math.min(min_value, value)
+        }
+
+        per_window_max.push(max_value)
+        per_window_min.push(min_value)
+    }
+    
+    return {
+        min: percentile(per_window_min, 100-percent),
+        max: percentile(per_window_max, percent),
+    }
+}
+
+
 /** Compute the value greater than k percent of all values in x */
-export function percentile(x: Float32Array, k:number): number {
+export function percentile(x: number[]|Float32Array, k:number): number {
     if (x.length === 0) 
         return NaN;
 

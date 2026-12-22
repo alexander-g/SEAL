@@ -9,6 +9,7 @@ import type { MSEED_FileAndMeta } from "../lib/file-input.ts";
 import { tremorwasm }             from "../lib/file-input.ts";
 import { WorkerPool }             from "../lib/workerpool.ts"
 import { type Station }           from "../lib/station-xml.ts";
+import { percentile_of_window_min_max } from '../lib/signal-processing.ts'
 import { 
     D3Heatmap,
     type OnClickItem as D3OnClickitem,
@@ -810,7 +811,6 @@ async function compute_envelope_heatmap_items(
     f_max:             number,
     progress_callback: (status:{current:number, total:number}) => void
 ): Promise<EnvelopeItemsWithMeta|Error> {
-    // const mseeds: MSEED_FileAndMeta[] = this.props.$mseeds.peek()
     const file_indices: Set<number> = 
         new Set(base_items.map(item => item.mseedindex))
     
@@ -851,31 +851,25 @@ async function compute_envelope_heatmap_items(
     }
 
 
-    // mapping "network.station.location.channel" its maximum envelope value
-    const per_channel_maxima: Record<string, number> = {}
     const all_items: EnvelopeItemsWithMeta['items'] = []
-    for(const {index, promise} of promises) {
+    for(const {promise} of promises) {
         const items: EnvelopeHeatmapItem[] = await promise;
 
-        const mseed: MSEED_FileAndMeta|undefined = mseeds[index]!
-        const code: string = combine_mseed_codes(mseed.meta)
+        const colorvalues: number[] = items.map( item => item.color )
+
+        const medians: {max:number, min:number}|Error = 
+            percentile_of_window_min_max(colorvalues, 12, 90)
+        if(medians instanceof Error)
+            // only if empty, should not happen
+            continue
+
+        const channel_min:number = medians.min
+        const channel_max:number = medians.max
+
         for(const item of items)
-            per_channel_maxima[code] = 
-                Math.max(item.color, per_channel_maxima[code] ?? 0);
+            item.color = (item.color - channel_min) / (channel_max - channel_min)
 
         all_items.push(...items)
-    }
-
-    for(const index in all_items) {
-        const item: EnvelopeHeatmapItem = all_items[index]!
-        const mseed: MSEED_FileAndMeta = mseeds[item.mseedindex]!
-        const code: string = combine_mseed_codes(mseed.meta)
-        const channel_maximum: number|undefined = per_channel_maxima[code]
-        if(channel_maximum == undefined)
-            // should not happen
-            continue
-        
-        item.color = item.color / channel_maximum
     }
 
     return {
