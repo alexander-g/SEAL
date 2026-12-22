@@ -121,6 +121,7 @@ export class MSEED_Heatmap extends preact.Component<{
                     $y_axis_tick_values    = {this.$y_axis_tick_values}
                     $x_axis_markers        = {this.$itemized_event_timestamps}
                     $y_axis_markers        = {this.$highlighted_rows}
+                    $title                 = {this.$title}
                     on_click               = {this.on_heatmap_select}
                     on_hover               = {this.on_heatmap_hover}
                     y_axis_label_formatter = {this.format_station_axis_label}
@@ -199,6 +200,38 @@ export class MSEED_Heatmap extends preact.Component<{
             return band_power_ratio.items
         return this.$transformed.value.items
     })
+
+    $title: Readonly<Signal<string>> = signals.computed( () => {
+        const mode: HeatmapColorMode = this.settings.$heatmap_color_mode.value
+        const fs_max:number = 
+            Math.max(...this.props.$mseeds.value.map( mseed => mseed.meta.samplerate ))
+
+        const f_min: number = this.settings.$envelope_bandpass_fmin.value
+        const f_max: number = this.settings.$envelope_bandpass_fmax.value
+
+        const band0_f_min:number = this.settings.$band_power_ratio_band0_fmin.value
+        const band0_f_max:number = this.settings.$band_power_ratio_band0_fmax.value
+        const band1_f_min:number = this.settings.$band_power_ratio_band1_fmin.value
+        const band1_f_max:number = this.settings.$band_power_ratio_band1_fmax.value
+
+        const infty = '∞'
+        const f_min_s:string = f_min >= fs_max? infty : f_min.toString()
+        const f_max_s:string = f_max >= fs_max? infty : f_max.toString()
+
+        const band0_f_min_s:string = band0_f_min >= fs_max? infty : band0_f_min.toString()
+        const band0_f_max_s:string = band0_f_max >= fs_max? infty : band0_f_max.toString()
+        const band1_f_min_s:string = band1_f_min >= fs_max? infty : band1_f_min.toString()
+        const band1_f_max_s:string = band1_f_max >= fs_max? infty : band1_f_max.toString()
+
+        if(mode == 'envelope')
+            return `Timeline - Envelope (${f_min_s} - ${f_max_s} Hz)`
+        if(mode == 'band_power_ratio')
+            return `Timeline - Band Power Ratio `
+            +`(${band0_f_min_s} - ${band0_f_max_s} Hz) `
+            +`/ (${band1_f_min_s} - ${band1_f_max_s} Hz)`
+        // else
+        return `Timeline`
+    } )
 
     $x_axis:Readonly<Signal<Date[]>> = signals.computed(() => {
         return this.$transformed.value.x_axis
