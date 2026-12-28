@@ -593,6 +593,7 @@ export class MSEED_Heatmap extends preact.Component<{
      *  - Clear hover position */
     #reset_on_new_files_handle = this.props.$mseeds.subscribe( () => {
         this.settings.$heatmap_color_mode.value = 'station_colors'
+        this.settings.$heatmap_color_mode.$draft.value = 'station_colors'
         this.$envelope_items.value  = null
         this.$bandratio_items.value = null
         this.$hover_position.value  = null
