@@ -717,40 +717,47 @@ function maximum(x: Float32Array): number {
 }
 
 
-function log1p(x: Float32Array): Float32Array {
-    const output: Float32Array = new Float32Array(x.length)
-    for(let i:number = 0; i < x.length; i++) 
-        output[i] = Math.log1p(x[i]!)
-    
-    return output;
-}
 
 
 
-/** Create stable data/background colors for stations. */
-function create_station_colors(codes:string[]): Record<string, RGB> {
-    const station_palette:Record<string, RGB> = {}
+/** Create data/background colors for stations. */
+export function create_station_colors(codes:string[]): Record<string, RGB> {
+    const station_indices:Record<string, number> = {}
     const output:Record<string, RGB> = {}
-    for(const code of codes) {
+    let next_station_index:number = 0
+
+    for(let row_index:number = 0; row_index < codes.length; row_index++) {
+        const code:string = codes[row_index]!
         const station_code:string = get_station_code_from_mseed_code(code)
-        const colors:RGB = 
-            station_palette[station_code] ?? create_station_palette(station_code)
-        station_palette[station_code] = colors
-        output[code] = colors
+        if(station_indices[station_code] == undefined) {
+            station_indices[station_code] = next_station_index
+            next_station_index++
+        }
+        output[code] = create_station_palette(
+            station_indices[station_code]!,
+            row_index,
+        )
     }
     return output
+}
+
+/** Create data and background colors from a station order index. */
+export function create_station_palette(
+    station_index: number|string,
+    row_index:     number = 0,
+): RGB {
+    const index:number = typeof station_index == 'number'
+        ? station_index
+        : Number.parseInt(station_index.replace(/\D+/g, ''), 10) || 0
+    const hue:number = (index * 137.508) % 360
+    const lightness:number = row_index % 2 == 0 ? 0.50 : 0.52
+    return hsl_to_rgb(hue, 0.50, lightness)
 }
 
 /** Extract station code from a NET.STA.LOC.CHAN string. */
 function get_station_code_from_mseed_code(mseed_code:string): string {
     const parts:string[] = mseed_code.split('.')
     return parts[1] ?? mseed_code
-}
-
-/** Create data and background colors from a station code. */
-export function create_station_palette(station_code:string): RGB {
-    const hue:number = hash_string_to_unit_interval(station_code) * 360
-    return hsl_to_rgb(hue, 0.50, 0.20)
 }
 
 /** Convert HSL (degrees, 0..1, 0..1) into RGB (0..255). */
@@ -798,21 +805,7 @@ function to_rgb_channel(channel:number): number {
 }
 
 
-/** Convert a string into a stable 0..1 value. */
-function hash_string_to_unit_interval(value:string): number {
-    let hash:number = 5381
-    for(let index:number = 0; index < value.length; index++) {
-        hash = Math.imul(hash, 33) ^ value.charCodeAt(index)
-        hash = hash | 0
-    }
-    hash ^= hash >>> 16
-    hash = Math.imul(hash, 2246822507)
-    hash ^= hash >>> 13
-    hash = Math.imul(hash, 3266489909)
-    hash ^= hash >>> 16
-    const normalized:number = (hash >>> 0) / 4294967295
-    return normalized
-}
+
 
 
 type EnvelopeItemsWithMeta = {
