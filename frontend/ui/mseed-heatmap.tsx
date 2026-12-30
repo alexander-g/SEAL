@@ -305,9 +305,12 @@ export class MSEED_Heatmap extends preact.Component<{
                     code,
                     date,
                 )
+                // slightly alternate colors from day to day
+                const day_delta:number = 
+                    Math.floor(timestamp / 86400) % 2 == 0 ? 3 : -3
                 const color:RGB = has_inference
                     ? INFERENCE_EVENT_COLOR
-                    : station_colors[code]!
+                    : shift_rgb(station_colors[code]!, day_delta)
                 all_items.push({
                     x: j,
                     y: yindex,
@@ -802,6 +805,16 @@ function hsl_to_rgb(h:number, s:number, l:number): RGB {
 /** Convert a 0..1 channel to 0..255. */
 function to_rgb_channel(channel:number): number {
     return Math.max(0, Math.min(255, Math.round(channel * 255)))
+}
+
+/** Shift all RGB channels by a fixed delta, clamped to 0..255. */
+function shift_rgb(rgb:RGB, delta:number): RGB {
+    const clamp = (v:number): number => Math.max(0, Math.min(255, v))
+    return {
+        r: clamp(rgb.r + delta),
+        g: clamp(rgb.g + delta),
+        b: clamp(rgb.b + delta),
+    }
 }
 
 
