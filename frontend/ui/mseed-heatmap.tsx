@@ -9,6 +9,7 @@ import type { MSEED_FileAndMeta } from "../lib/file-input.ts";
 import { tremorwasm }             from "../lib/file-input.ts";
 import { WorkerPool }             from "../lib/workerpool.ts"
 import { type Station }           from "../lib/station-xml.ts";
+import { percentile_of_window_min_max } from '../lib/signal-processing.ts'
 import { 
     D3Heatmap,
     type OnClickItem as D3OnClickitem,
@@ -75,9 +76,6 @@ export type OnClickItem = {
 
 /** Wrapper around the MSEED-agnostic D3Heatmap */
 export class MSEED_Heatmap extends preact.Component<{
-    /** Metadata loaded from MSEED files */
-    $mseed_meta:Readonly< Signal<MSeedMetadata[]> >,
-
     /** MSEED files and metadata */
     $mseeds: Readonly<Signal<MSEED_FileAndMeta[]>>,
 
@@ -109,12 +107,12 @@ export class MSEED_Heatmap extends preact.Component<{
     render(): JSX.Element {
         return <>
         <ContainerWithOverlay
-            $is_loading     = {this.$overlay_on}
+            $is_loading     = {this.$loading_active}
             loading_message = {this.$overlay_message}
         >
             <SettingsContainer
                 settings_entries = {this.settings.to_component_settings_entries()}
-                on_apply         = {this.on_new_settings}
+                // on_apply         = {this.on_new_settings}
             >
                 <D3Heatmap
                     $data                  = {this.$heatmap_pixels}
@@ -123,6 +121,7 @@ export class MSEED_Heatmap extends preact.Component<{
                     $y_axis_tick_values    = {this.$y_axis_tick_values}
                     $x_axis_markers        = {this.$itemized_event_timestamps}
                     $y_axis_markers        = {this.$highlighted_rows}
+                    $title                 = {this.$title}
                     on_click               = {this.on_heatmap_select}
                     on_hover               = {this.on_heatmap_hover}
                     y_axis_label_formatter = {this.format_station_axis_label}
@@ -171,27 +170,68 @@ export class MSEED_Heatmap extends preact.Component<{
         return this.$itemized_events.value.map( e => e.time.getTime() / 1000 )
     })
 
+    $mseed_meta:Readonly<Signal<MSeedMetadata[]>> = signals.computed(() => {
+        return this.props.$mseeds.value.map( mseed => mseed.meta )
+    })
+
+
     /** Heatmap colors and axes, itemized in bins of equal size */
     $transformed:Readonly<Signal<TransformedHeatmapData>> = signals.computed(() => {
-        const files:MSeedMetadata[] = this.props.$mseed_meta.value
+        const files:MSeedMetadata[] = this.$mseed_meta.value
         const inference:InferenceEvent[] = this.props.$inference.value
         const transformed:TransformedHeatmapData = this.transform_heatmap_data(
             files,
             inference,
             HARDCODED_BIN_LENGTH_SECONDS,
         )
-
         return transformed;
     })
 
+    /** Input to {@D3Heatmap}, multiplexing between modes */
     $heatmap_pixels:Readonly<Signal<HeatmapDataItemWithFile[]>> = signals.computed(() => {
+        // subscriptions first
         const mode: HeatmapColorMode = this.settings.$heatmap_color_mode.value
-        if(mode == 'envelope' && this.$envelope_items.value.length > 0)
-            return this.$envelope_items.value
-        if(mode == 'band_power_ratio' && this.$bandratio_items.value.length > 0)
-            return this.$bandratio_items.value
+        const envelope_items: EnvelopeItemsWithMeta|null = this.$envelope_items.value
+        const band_power_ratio: BandpowerItemsWithMeta|null = this.$bandratio_items.value
+
+        if(mode == 'envelope' && envelope_items != null)
+            return envelope_items.items
+        if(mode == 'band_power_ratio' && band_power_ratio != null)
+            return band_power_ratio.items
         return this.$transformed.value.items
     })
+
+    $title: Readonly<Signal<string>> = signals.computed( () => {
+        const mode: HeatmapColorMode = this.settings.$heatmap_color_mode.value
+        const fs_max:number = 
+            Math.max(...this.props.$mseeds.value.map( mseed => mseed.meta.samplerate ))
+
+        const f_min: number = this.settings.$envelope_bandpass_fmin.value
+        const f_max: number = this.settings.$envelope_bandpass_fmax.value
+
+        const band0_f_min:number = this.settings.$band_power_ratio_band0_fmin.value
+        const band0_f_max:number = this.settings.$band_power_ratio_band0_fmax.value
+        const band1_f_min:number = this.settings.$band_power_ratio_band1_fmin.value
+        const band1_f_max:number = this.settings.$band_power_ratio_band1_fmax.value
+
+        const infty = '∞'
+        const f_min_s:string = f_min >= fs_max? infty : f_min.toString()
+        const f_max_s:string = f_max >= fs_max? infty : f_max.toString()
+
+        const band0_f_min_s:string = band0_f_min >= fs_max? infty : band0_f_min.toString()
+        const band0_f_max_s:string = band0_f_max >= fs_max? infty : band0_f_max.toString()
+        const band1_f_min_s:string = band1_f_min >= fs_max? infty : band1_f_min.toString()
+        const band1_f_max_s:string = band1_f_max >= fs_max? infty : band1_f_max.toString()
+
+        if(mode == 'envelope')
+            return `Timeline - Envelope (${f_min_s} - ${f_max_s} Hz)`
+        if(mode == 'band_power_ratio')
+            return `Timeline - Band Power Ratio `
+            +`(${band0_f_min_s} - ${band0_f_max_s} Hz) `
+            +`/ (${band1_f_min_s} - ${band1_f_max_s} Hz)`
+        // else
+        return `Timeline`
+    } )
 
     $x_axis:Readonly<Signal<Date[]>> = signals.computed(() => {
         return this.$transformed.value.x_axis
@@ -265,9 +305,12 @@ export class MSEED_Heatmap extends preact.Component<{
                     code,
                     date,
                 )
+                // slightly alternate colors from day to day
+                const day_delta:number = 
+                    Math.floor(timestamp / 86400) % 2 == 0 ? 3 : -3
                 const color:RGB = has_inference
                     ? INFERENCE_EVENT_COLOR
-                    : station_colors[code]!
+                    : shift_rgb(station_colors[code]!, day_delta)
                 all_items.push({
                     x: j,
                     y: yindex,
@@ -346,7 +389,7 @@ export class MSEED_Heatmap extends preact.Component<{
                 <MSEED_SelectionOverlays
                     $x_axis    = {this.$x_axis}
                     $y_axis    = {this.$y_axis}
-                    $mseeds    = {this.props.$mseed_meta}
+                    $mseeds    = {this.$mseed_meta}
                     $item_size = {this.$d3heatmap.value.$item_size}
                     $slices    = {this.props.$selected_signal_slices}
                     $n_rows    = {this.$d3heatmap.value.$n_rows}
@@ -361,6 +404,7 @@ export class MSEED_Heatmap extends preact.Component<{
         () => this.$hover_position.value != null ? null : this.$hover_time.value
     )
 
+    /** Vertical cursor from other plots and a single-pixel hover indicator */
     $plot_overlays: Readonly<Signal<JSX.Element[]>> = signals.computed( () => {
         if(this.$d3heatmap.value == null)
             return []
@@ -422,222 +466,149 @@ export class MSEED_Heatmap extends preact.Component<{
 
     
     /** Individual pixels when mode == 'envelope' */
-    $envelope_items: Signal<EnvelopeHeatmapItem[]> = new Signal([])
+    $envelope_items: Signal<EnvelopeItemsWithMeta|null> = new Signal(null)
 
     /** Individual pixels when mode == 'band_power_ratio' */
-    $bandratio_items: Signal<HeatmapDataItemWithFile[]> = new Signal([])
+    $bandratio_items: Signal<BandpowerItemsWithMeta|null> = new Signal(null)
 
-    /** Whether to show the overlay on top of this component */
-    $overlay_on:      Signal<boolean> = new Signal(false)
+    /** Flag indicating that a long-running computation is running. 
+     *  Will show the overlay on top of this component. */
+    $loading_active:  Signal<boolean> = new Signal(false)
+
     /** What message to show in the overlay */
     $overlay_message: Signal<string> = new Signal('Loading...')
 
     $action_label: Readonly<Signal<string>> = signals.computed(() => {
-        if(this.$overlay_on.value)
+        if(this.$loading_active.value)
             return 'Heatmap settings (loading...)'
         return 'Heatmap settings'
     })
 
 
 
+    // NOTE: cannot use computed() because of async
+    #envelope_effect_handle = signals.effect( (async () => {
+        //subscriptions first
+        const f_min: number = this.settings.$envelope_bandpass_fmin.value
+        const f_max: number = this.settings.$envelope_bandpass_fmax.value
 
-    on_new_settings = async () => {
+        const envelope:EnvelopeItemsWithMeta|null = this.$envelope_items.value
         const mode: HeatmapColorMode = this.settings.$heatmap_color_mode.value
-        
-        if(mode == 'envelope' && this.$envelope_items.value.length == 0)
-            this.compute_signal_envelope()
-        
-        if(mode == 'band_power_ratio' && this.$bandratio_items.value.length == 0) {
-            try {
-                this.$overlay_on.value = true
-
-                const ratios: HeatmapDataItemWithFile[]|Error = 
-                    await this.compute_band_power_ratio()
-                if(ratios instanceof Error){
-                    console.error('Failed to compute band power ratios', ratios)
-                    return
-                }
-                this.$bandratio_items.value = ratios
-            } finally {
-                this.$overlay_on.value = false
-            }
-        }
-    }
+        // no subscribtion, mode is reset when files change
+        const mseeds: MSEED_FileAndMeta[] = this.props.$mseeds.peek()
+        const base_items: TransformedHeatmapData = this.$transformed.peek()
 
 
-    compute_signal_envelope = async (): Promise<void> => {
-        if(this.$overlay_on.value)
+        if(this.$loading_active.peek())
             return
 
-        const files:MSeedMetadata[] = this.props.$mseed_meta.value
-        if(files.length == 0) {
-            this.$envelope_items.value = []
+        if(mode != 'envelope')
             return
-        }
 
-        this.$overlay_on.value = true
+        if(!need_to_recompute_signal_envelope(envelope, f_min, f_max))
+            return
+
+
+
+        this.$loading_active.value = true
         try {
-            const computed:EnvelopeHeatmapItem[]|Error =
-                await this.compute_envelope_heatmap_items()
+            const computed:EnvelopeItemsWithMeta|Error =
+                await compute_envelope_heatmap_items(
+                    mseeds,
+                    base_items.items,
+                    f_min,
+                    f_max,
+                    (({current, total}) => {
+                        this.$overlay_message.value = 
+                        `Computing envelope ${current}/${total}`
+                })
+            )
             if(computed instanceof Error) {
                 console.error(computed as Error)
+                this.$envelope_items.value = null
                 return
             }
 
             this.$envelope_items.value = computed
         } finally {
-            this.$overlay_on.value = false
+            this.$loading_active.value = false
         }
-    }
+    })  as () => void)
 
-    async compute_band_power_ratio(): Promise<HeatmapDataItemWithFile[]|Error> {
-        const mseeds: MSEED_FileAndMeta[] = this.props.$mseeds.value
-        const file_indices: Set<number> = 
-            new Set(this.$heatmap_pixels.value.map(item => item.mseedindex))
-        
-        
+
+    #bandpower_effect_handle = signals.effect( (async () => {
+        // subscriptions first
         const f0_min: number = this.settings.$band_power_ratio_band0_fmin.value
         const f0_max: number = this.settings.$band_power_ratio_band0_fmax.value
         const f1_min: number = this.settings.$band_power_ratio_band1_fmin.value
         const f1_max: number = this.settings.$band_power_ratio_band1_fmax.value
 
+        const bandpower: BandpowerItemsWithMeta|null = this.$bandratio_items.value
+        const mode: HeatmapColorMode = this.settings.$heatmap_color_mode.value
+        
+        // no subscribtion, mode is reset when files change
+        const mseeds: MSEED_FileAndMeta[] = this.props.$mseeds.peek()
+        const base_items: TransformedHeatmapData = this.$transformed.peek()
 
-        const promises: {promise:Promise<HeatmapDataItemWithFile[]>, index:number}[] = []
-        const workerpool = WorkerPool.get_instance()
+        if(this.$loading_active.peek())
+            return
 
-        for(const index of file_indices) {
-            this.$overlay_message.value = 
-                `Loading ${index}/${file_indices.size}`
+        if(mode != 'band_power_ratio')
+            return
 
-            const mseed: MSEED_FileAndMeta|undefined = mseeds[index]
-            if(mseed == undefined){
-                console.error(`band power ratio: could not mseed #${index}`)
-                continue
+        if(!need_to_recompute_bandpower_ratio(bandpower, f0_min, f0_max, f1_min, f1_max))
+            return
+
+        this.$loading_active.value = true
+        try {
+            const computed:BandpowerItemsWithMeta|Error =
+                await compute_band_power_ratio(
+                    mseeds,
+                    base_items.items,
+                    f0_min,
+                    f0_max,
+                    f1_min,
+                    f1_max,
+                    (({current, total}) => {
+                        this.$overlay_message.value = 
+                            `Computing band power ratio ${current}/${total}`
+                    })
+                )
+            if(computed instanceof Error) {
+                console.error(computed as Error)
+                this.$bandratio_items.value = null
+                return
             }
 
-
-            const file: File = mseed.file
-            const signal:Float32Array|Error = 
-                await tremorwasm.read_segment_data(
-                    file!, 
-                    {
-                        code:combine_mseed_codes(mseed.meta), 
-                        starttime:mseed.meta.starttime
-                    }
-                )
-            if(signal instanceof Error)
-                // TODO: should continue and collect errors instead of returning on first failure
-                return signal as Error
-            
-            const fs: number = mseed.meta.samplerate
-            const window: number = Math.floor( HARDCODED_BIN_LENGTH_SECONDS * fs )
-            
-            const ratios_promise: Promise<Float32Array|Error> = (
-                await workerpool.compute_band_power_ratio(
-                    signal, 
-                    fs, 
-                    window, 
-                    {min: f0_min, max: f0_max}, 
-                    {min:f1_min, max:f1_max})
-            ).promise
-            const heatmapitems_promise: Promise<HeatmapDataItemWithFile[]> = 
-                convert_band_power_ratios_to_heatmap_items(
-                    ratios_promise, 
-                    this.$transformed.value.items,
-                    index, 
-                    mseed, 
-                )
-            promises.push({index, promise:heatmapitems_promise})
+            this.$bandratio_items.value = computed
+        } finally {
+            this.$loading_active.value = false
         }
-
-        const all_items: HeatmapDataItemWithFile[] = []
-        for(const {index, promise} of promises) {
-            const items: HeatmapDataItemWithFile[] = await promise;
-            
-            all_items.push(...items)
-        }
-        return all_items
-    }
+    }) as () => void )
 
 
-    async compute_envelope_heatmap_items(): Promise<EnvelopeHeatmapItem[]|Error> {
-        const mseeds: MSEED_FileAndMeta[] = this.props.$mseeds.value
-        const file_indices: Set<number> = 
-            new Set(this.$heatmap_pixels.value.map(item => item.mseedindex))
-        
-        const f_min: number = this.settings.$envelope_bandpass_fmin.value
-        const f_max: number = this.settings.$envelope_bandpass_fmax.value
-
-
-        const promises: {promise:Promise<EnvelopeHeatmapItem[]>, index:number}[] = []
-
-        const workerpool = WorkerPool.get_instance()
-        for(const index of file_indices) {
-            this.$overlay_message.value = 
-                `Loading ${index}/${file_indices.size}`
-
-            const mseed: MSEED_FileAndMeta|undefined = mseeds[index]
-            const file:  File|undefined = mseed?.file
-            if(mseed == undefined)
-                continue;
-
-            const data:Float32Array|Error = 
-                await tremorwasm.read_segment_data(
-                    file!, 
-                    {
-                        code:combine_mseed_codes(mseed.meta), 
-                        starttime:mseed.meta.starttime
-                    }
-                )
-            if(data instanceof Error)
-                return data as Error
-            
-            const fs:number = mseed.meta.samplerate
-
-            const envelope_promise: Promise<Float32Array|Error> = 
-                (await workerpool.compute_envelope(data, fs, f_min, f_max)).promise
-            const heatmapitems_promise: Promise<EnvelopeHeatmapItem[]> = 
-                convert_envelope_to_heatmap_items(
-                    envelope_promise, 
-                    mseed.meta, 
-                    index, 
-                    this.$transformed.value.items
-                )
-            promises.push({index, promise:heatmapitems_promise})
-        }
-
-
-        // mapping "network.station.location.channel" its maximum envelope value
-        const per_channel_maxima: Record<string, number> = {}
-        const all_items: EnvelopeHeatmapItem[] = []
-        for(const {index, promise} of promises) {
-            const items: EnvelopeHeatmapItem[] = await promise;
-
-            const mseed: MSEED_FileAndMeta|undefined = mseeds[index]!
-            const code: string = combine_mseed_codes(mseed.meta)
-            for(const item of items)
-                per_channel_maxima[code] = 
-                    Math.max(item.color, per_channel_maxima[code] ?? 0);
-
-            all_items.push(...items)
-        }
-
-        for(const index in all_items) {
-            const item: EnvelopeHeatmapItem = all_items[index]!
-            const mseed: MSEED_FileAndMeta = mseeds[item.mseedindex]!
-            const code: string = combine_mseed_codes(mseed.meta)
-            const channel_maximum: number|undefined = per_channel_maxima[code]
-            if(channel_maximum == undefined)
-                // should not happen
-                continue
-            
-            item.color = item.color / channel_maximum
-        }
-
-        return all_items;
-    }
 
     $d3heatmap: Signal<D3Heatmap|null> = new Signal(null)
+
+
+    /** - Reset the view back to station colors when files change
+     *  - Clear band power ratio / envelope items
+     *  - Clear hover position */
+    #reset_on_new_files_handle = this.props.$mseeds.subscribe( () => {
+        this.settings.$heatmap_color_mode.value = 'station_colors'
+        this.settings.$heatmap_color_mode.$draft.value = 'station_colors'
+        this.$envelope_items.value  = null
+        this.$bandratio_items.value = null
+        this.$hover_position.value  = null
+    } )
+
+    override componentWillUnmount(): void {
+        // cleanup
+        this.#envelope_effect_handle()
+        this.#bandpower_effect_handle()
+        this.#reset_on_new_files_handle()
+    }
+
 }
 
 export type DataSignalSlice = {mseed_index:number, start_time:Date, end_time:Date};
@@ -749,40 +720,47 @@ function maximum(x: Float32Array): number {
 }
 
 
-function log1p(x: Float32Array): Float32Array {
-    const output: Float32Array = new Float32Array(x.length)
-    for(let i:number = 0; i < x.length; i++) 
-        output[i] = Math.log1p(x[i]!)
-    
-    return output;
-}
 
 
 
-/** Create stable data/background colors for stations. */
-function create_station_colors(codes:string[]): Record<string, RGB> {
-    const station_palette:Record<string, RGB> = {}
+/** Create data/background colors for stations. */
+export function create_station_colors(codes:string[]): Record<string, RGB> {
+    const station_indices:Record<string, number> = {}
     const output:Record<string, RGB> = {}
-    for(const code of codes) {
+    let next_station_index:number = 0
+
+    for(let row_index:number = 0; row_index < codes.length; row_index++) {
+        const code:string = codes[row_index]!
         const station_code:string = get_station_code_from_mseed_code(code)
-        const colors:RGB = 
-            station_palette[station_code] ?? create_station_palette(station_code)
-        station_palette[station_code] = colors
-        output[code] = colors
+        if(station_indices[station_code] == undefined) {
+            station_indices[station_code] = next_station_index
+            next_station_index++
+        }
+        output[code] = create_station_palette(
+            station_indices[station_code]!,
+            row_index,
+        )
     }
     return output
+}
+
+/** Create data and background colors from a station order index. */
+export function create_station_palette(
+    station_index: number|string,
+    row_index:     number = 0,
+): RGB {
+    const index:number = typeof station_index == 'number'
+        ? station_index
+        : Number.parseInt(station_index.replace(/\D+/g, ''), 10) || 0
+    const hue:number = (index * 137.508) % 360
+    const lightness:number = row_index % 2 == 0 ? 0.50 : 0.52
+    return hsl_to_rgb(hue, 0.50, lightness)
 }
 
 /** Extract station code from a NET.STA.LOC.CHAN string. */
 function get_station_code_from_mseed_code(mseed_code:string): string {
     const parts:string[] = mseed_code.split('.')
     return parts[1] ?? mseed_code
-}
-
-/** Create data and background colors from a station code. */
-export function create_station_palette(station_code:string): RGB {
-    const hue:number = hash_string_to_unit_interval(station_code) * 360
-    return hsl_to_rgb(hue, 0.50, 0.20)
 }
 
 /** Convert HSL (degrees, 0..1, 0..1) into RGB (0..255). */
@@ -829,21 +807,224 @@ function to_rgb_channel(channel:number): number {
     return Math.max(0, Math.min(255, Math.round(channel * 255)))
 }
 
-
-/** Convert a string into a stable 0..1 value. */
-function hash_string_to_unit_interval(value:string): number {
-    let hash:number = 5381
-    for(let index:number = 0; index < value.length; index++) {
-        hash = Math.imul(hash, 33) ^ value.charCodeAt(index)
-        hash = hash | 0
+/** Shift all RGB channels by a fixed delta, clamped to 0..255. */
+function shift_rgb(rgb:RGB, delta:number): RGB {
+    const clamp = (v:number): number => Math.max(0, Math.min(255, v))
+    return {
+        r: clamp(rgb.r + delta),
+        g: clamp(rgb.g + delta),
+        b: clamp(rgb.b + delta),
     }
-    hash ^= hash >>> 16
-    hash = Math.imul(hash, 2246822507)
-    hash ^= hash >>> 13
-    hash = Math.imul(hash, 3266489909)
-    hash ^= hash >>> 16
-    const normalized:number = (hash >>> 0) / 4294967295
-    return normalized
+}
+
+
+
+
+
+type EnvelopeItemsWithMeta = {
+    items:   EnvelopeHeatmapItem[]
+    /** Minimum and maximum frequencies that were used to compute the envelope */
+    band_f: [number, number]
+}
+
+function need_to_recompute_signal_envelope(
+    envelope: EnvelopeItemsWithMeta|null,
+    f_min:    number,
+    f_max:    number,
+): boolean {
+    if(envelope == null)
+        return true
+    if(f_min != envelope.band_f[0] || f_max != envelope.band_f[1])
+        return true
+
+    // TODO: check more fine grained if we need to recompute individual items
+    // only recompute those that are obsolete
+
+    return false
+}
+
+
+async function compute_envelope_heatmap_items(
+    mseeds:            MSEED_FileAndMeta[],
+    base_items:        HeatmapDataItemWithFile[],
+    f_min:             number,
+    f_max:             number,
+    progress_callback: (status:{current:number, total:number}) => void
+): Promise<EnvelopeItemsWithMeta|Error> {
+    const file_indices: Set<number> = 
+        new Set(base_items.map(item => item.mseedindex))
+    
+    const promises: {promise:Promise<EnvelopeHeatmapItem[]>, index:number}[] = []
+
+    const workerpool = WorkerPool.get_instance()
+    for(const index of file_indices) {
+        progress_callback({current:index, total:file_indices.size})
+
+        const mseed: MSEED_FileAndMeta|undefined = mseeds[index]
+        const file:  File|undefined = mseed?.file
+        if(mseed == undefined)
+            continue;
+
+        const data:Float32Array|Error = 
+            await tremorwasm.read_segment_data(
+                file!, 
+                {
+                    code:      combine_mseed_codes(mseed.meta), 
+                    starttime: mseed.meta.starttime,
+                }
+            )
+        if(data instanceof Error)
+            return data as Error
+        
+        const fs:number = mseed.meta.samplerate
+
+        const envelope_promise: Promise<Float32Array|Error> = 
+            (await workerpool.compute_envelope(data, fs, f_min, f_max)).promise
+        const heatmapitems_promise: Promise<EnvelopeHeatmapItem[]> = 
+            convert_envelope_to_heatmap_items(
+                envelope_promise, 
+                mseed.meta, 
+                index, 
+                base_items,
+            )
+        promises.push({index, promise:heatmapitems_promise})
+    }
+
+
+    const all_items: EnvelopeItemsWithMeta['items'] = []
+    for(const {promise} of promises) {
+        const items: EnvelopeHeatmapItem[] = await promise;
+
+        const colorvalues: number[] = items.map( item => item.color )
+
+        const medians: {max:number, min:number}|Error = 
+            percentile_of_window_min_max(colorvalues, 12, 90)
+        if(medians instanceof Error)
+            // only if empty, should not happen
+            continue
+
+        const channel_min:number = medians.min
+        const channel_max:number = medians.max
+
+        for(const item of items)
+            item.color = (item.color - channel_min) / (channel_max - channel_min)
+
+        all_items.push(...items)
+    }
+
+    return {
+        items:  all_items,
+        band_f: [f_min, f_max],
+    }
+}
+
+
+
+
+type BandpowerItemsWithMeta = {
+    items:   HeatmapDataItemWithFile[]
+
+    /** Minimum and maximum frequencies of the numerator */
+    band0_f: [number, number]
+    /** Minimum and maximum frequencies of the denominator */
+    band1_f: [number, number]
+}
+
+function need_to_recompute_bandpower_ratio(
+    bandpower: BandpowerItemsWithMeta|null, 
+    f0_min:    number, 
+    f0_max:    number, 
+    f1_min:    number, 
+    f1_max:    number,
+): boolean {
+    if(bandpower == null)
+        return true
+
+    if(f0_min != bandpower.band0_f[0]
+    || f0_max != bandpower.band0_f[1]
+    || f1_min != bandpower.band1_f[0]
+    || f1_max != bandpower.band1_f[1])
+        return true
+
+    // TODO: check more fine grained if we need to recompute individual items
+    // only recompute those that are obsolete
+
+    return false
+}
+
+async function compute_band_power_ratio(
+    mseeds:            MSEED_FileAndMeta[],
+    base_items:        HeatmapDataItemWithFile[],
+    f0_min:            number,
+    f0_max:            number,
+    f1_min:            number,
+    f1_max:            number,
+    progress_callback: (status:{current:number, total:number}) => void
+): Promise<BandpowerItemsWithMeta|Error> {
+    const file_indices: Set<number> = 
+        new Set(base_items.map(item => item.mseedindex))
+
+
+    const promises: {promise:Promise<HeatmapDataItemWithFile[]>, index:number}[] = []
+    const workerpool = WorkerPool.get_instance()
+
+    for(const index of file_indices) {
+        progress_callback({current:index, total:file_indices.size})
+        // this.$overlay_message.value = 
+            // `Loading ${index}/${file_indices.size}`
+
+        const mseed: MSEED_FileAndMeta|undefined = mseeds[index]
+        if(mseed == undefined){
+            console.error(`band power ratio: could not find mseed #${index}`)
+            continue
+        }
+
+
+        const file: File = mseed.file
+        const signal:Float32Array|Error = 
+            await tremorwasm.read_segment_data(
+                file!, 
+                {
+                    code:combine_mseed_codes(mseed.meta), 
+                    starttime:mseed.meta.starttime
+                }
+            )
+        if(signal instanceof Error)
+            // TODO: should continue and collect errors instead of returning on first failure
+            return signal as Error
+        
+        const fs: number = mseed.meta.samplerate
+        const window: number = Math.floor( HARDCODED_BIN_LENGTH_SECONDS * fs )
+        
+        const ratios_promise: Promise<Float32Array|Error> = (
+            await workerpool.compute_band_power_ratio(
+                signal, 
+                fs, 
+                window, 
+                {min:f0_min, max:f0_max}, 
+                {min:f1_min, max:f1_max})
+        ).promise
+        const heatmapitems_promise: Promise<HeatmapDataItemWithFile[]> = 
+            convert_band_power_ratios_to_heatmap_items(
+                ratios_promise, 
+                base_items,
+                index, 
+                mseed, 
+            )
+        promises.push({index, promise:heatmapitems_promise})
+    }
+
+    const all_items: HeatmapDataItemWithFile[] = []
+    for(const {promise} of promises) {
+        const items: HeatmapDataItemWithFile[] = await promise;
+        
+        all_items.push(...items)
+    }
+    return {
+        items:   all_items,
+        band0_f: [f0_min, f0_max],
+        band1_f: [f1_min, f1_max],
+    }
 }
 
 

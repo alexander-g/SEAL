@@ -284,9 +284,45 @@ export class D3Heatmap extends preact.Component<{
         new d3.ZoomTransform( /*k = */ 1, /*x = */  0, /*y = */  0 )
     )
 
+    zoom: d3.ZoomBehavior<SVGSVGElement, unknown> = 
+        d3.zoom<SVGSVGElement, unknown>()
+        .scaleExtent([1, 125])
+        .on('zoom', (e:d3.D3ZoomEvent<SVGElement, unknown>) => { 
+            const old_zoom: d3.ZoomTransform = this.$zoom_transform.value
+            // the point into which to zoom in
+            const [px, py] = d3.pointer(e, this.root_ref.current)
+
+            const { k_x:old_kx, k_y:old_ky } = compute_zoom_scales({
+                transform: old_zoom,
+                rows_cols: this.$rowscols.value,
+                plot_size: this.$plot_dimensions.value,
+            })
+
+            const { k_x:new_kx, k_y:new_ky } = compute_zoom_scales({
+                transform: e.transform,
+                rows_cols: this.$rowscols.value,
+                plot_size: this.$plot_dimensions.value,
+            })
+
+            const new_tx:number = px - (px - old_zoom.x) * (new_kx / old_kx)
+            const new_ty:number = py - (py - old_zoom.y) * (new_ky / old_ky)
+            this.$zoom_transform.value =
+                new d3.ZoomTransform(e.transform.k, new_tx, new_ty)
+        })
+    
+    drag: d3.DragBehavior<SVGSVGElement, unknown, unknown> = 
+        d3.drag<SVGSVGElement, unknown, unknown>()
+        .on('drag', (e:d3.D3DragEvent<SVGSVGElement, unknown, unknown>) => { 
+            const old_zoom: d3.ZoomTransform = this.$zoom_transform.value
+            this.$zoom_transform.value = 
+                new d3.ZoomTransform(old_zoom.k, old_zoom.x + e.dx, old_zoom.y + e.dy)
+        })
+
     override componentDidMount(): void {
         if( this.props.enable_zoom ) {
             d3.select(this.svg_ref.current!)
+                // NOTE: drag must come before zoom
+                .call(this.drag)
                 .call(this.zoom)
                 // no zoom on doubleclick
                 .on('dblclick.zoom', null)
@@ -379,10 +415,6 @@ export class D3Heatmap extends preact.Component<{
     )
 
 
-    zoom: d3.ZoomBehavior<SVGSVGElement, unknown> = 
-        d3.zoom<SVGSVGElement, unknown>()
-        .scaleExtent([1, 125])
-        .on('zoom', (e) => { this.$zoom_transform.value = e.transform })
     
     /** Update the zoom extent when number of rows and columns changes */
     #_3 = this.$rowscols.subscribe( () => {
